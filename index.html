@@ -616,49 +616,57 @@ async function lookupAndAdd(isbn, source) {
 
   setStatus('busy', `🔎 Looking up ISBN ${isbn}…`);
 
-  let book = null;
+  // Fire both APIs in parallel — first one to return a valid result wins,
+  // the other is cancelled via AbortController.
+  const ctrl = new AbortController();
+  const { signal } = ctrl;
 
-  try {
-    const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`);
-    const d = await r.json();
-    if (d.items?.length) {
+  const fromGoogle = fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`, { signal })
+    .then(r => r.json())
+    .then(d => {
+      if (!d.items?.length) return null;
       const v = d.items[0].volumeInfo;
-      book = {
+      return {
         isbn,
         title:     v.title || 'Unknown Title',
         author:    (v.authors || ['Unknown Author']).join(', '),
         link:      v.infoLink || `https://books.google.com/books?q=isbn:${isbn}`,
         thumbnail: v.imageLinks?.thumbnail?.replace('http://', 'https://') || null,
       };
-    }
-  } catch (e) { console.warn('Google Books:', e); }
+    })
+    .catch(() => null);
 
-  if (!book) {
-    try {
-      const r = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`);
-      const d = await r.json();
+  const fromOpenLib = fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`, { signal })
+    .then(r => r.json())
+    .then(d => {
       const v = d[`ISBN:${isbn}`];
-      if (v) {
-        book = {
-          isbn,
-          title:     v.title || 'Unknown Title',
-          author:    (v.authors || []).map(a => a.name).join(', ') || 'Unknown Author',
-          link:      v.url || `https://openlibrary.org/isbn/${isbn}`,
-          thumbnail: v.cover?.medium || null,
-        };
-      }
-    } catch (e) { console.warn('Open Library:', e); }
-  }
+      if (!v) return null;
+      return {
+        isbn,
+        title:     v.title || 'Unknown Title',
+        author:    (v.authors || []).map(a => a.name).join(', ') || 'Unknown Author',
+        link:      v.url || `https://openlibrary.org/isbn/${isbn}`,
+        thumbnail: v.cover?.medium || null,
+      };
+    })
+    .catch(() => null);
 
-  if (!book) {
-    book = {
-      isbn,
-      title:     'Title not found',
-      author:    'Unknown',
-      link:      `https://books.google.com/books?q=isbn:${isbn}`,
-      thumbnail: null,
+  // Resolve as soon as either API returns a valid (non-null) book
+  const book = await new Promise(resolve => {
+    let settled = 0;
+    const finish = val => {
+      if (val) { ctrl.abort(); resolve(val); }       // first valid result wins
+      else if (++settled === 2) resolve(null);        // both returned nothing
     };
-  }
+    fromGoogle.then(finish);
+    fromOpenLib.then(finish);
+  }) ?? {
+    isbn,
+    title:     'Title not found',
+    author:    'Unknown',
+    link:      `https://books.google.com/books?q=isbn:${isbn}`,
+    thumbnail: null,
+  };
 
   book.source        = source;
   book.addedAt       = new Date().toISOString();
