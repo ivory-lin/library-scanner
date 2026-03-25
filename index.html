@@ -1,0 +1,772 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Library Scanner</title>
+  <!-- ZXing as fallback for browsers without native BarcodeDetector (e.g. iOS Safari) -->
+  <script src="https://unpkg.com/@zxing/library@0.19.1/umd/index.min.js"></script>
+  <!-- Tesseract for OCR mode -->
+  <script src="https://unpkg.com/tesseract.js@5/dist/tesseract.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --surface: #1a1d27;
+      --accent: #4f8ef7;
+      --green: #38c96e;
+      --red: #e85c5c;
+      --text: #e8eaf0;
+      --muted: #7a8299;
+      --r: 12px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* ── Header ── */
+    .header {
+      padding: 16px 20px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    .header h1 { font-size: 19px; font-weight: 700; }
+    .header h1 em { font-style: normal; color: var(--accent); }
+    .badge {
+      background: var(--accent);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 20px;
+      min-width: 26px;
+      text-align: center;
+    }
+
+    /* ── Tabs ── */
+    .tabs {
+      display: flex;
+      margin: 0 16px 12px;
+      background: var(--surface);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 3px;
+      flex-shrink: 0;
+    }
+    .tab {
+      flex: 1;
+      text-align: center;
+      padding: 9px;
+      font-size: 14px;
+      font-weight: 600;
+      border-radius: 8px;
+      cursor: pointer;
+      color: var(--muted);
+      transition: all .2s;
+      user-select: none;
+    }
+    .tab.active { background: var(--accent); color: #fff; }
+
+    /* ── Pages ── */
+    .page { display: none; flex: 1; flex-direction: column; overflow: hidden; min-height: 0; }
+    .page.active { display: flex; }
+
+    /* ── Mode toggle ── */
+    .mode-toggle {
+      display: flex;
+      margin: 0 16px 10px;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .mode-btn {
+      flex: 1;
+      padding: 10px;
+      border-radius: var(--r);
+      border: 2px solid transparent;
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+      transition: all .2s;
+    }
+    .mode-btn.active {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: rgba(79,142,247,.12);
+    }
+
+    /* ── Camera ── */
+    .camera-wrap {
+      flex: 1;
+      margin: 0 16px;
+      border-radius: 16px;
+      overflow: hidden;
+      position: relative;
+      background: #000;
+      min-height: 0;
+    }
+    #cam-video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    /* Barcode aim overlay */
+    .barcode-overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+    }
+    .barcode-frame {
+      width: 250px;
+      height: 110px;
+      border: 2px solid rgba(79,142,247,.9);
+      border-radius: 8px;
+      box-shadow: 0 0 0 9999px rgba(0,0,0,.45);
+      position: relative;
+    }
+    .scan-line {
+      position: absolute;
+      left: 4px; right: 4px;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, var(--accent), transparent);
+      animation: sweep 1.8s ease-in-out infinite;
+    }
+    @keyframes sweep { 0%,100% { top: 8%; } 50% { top: 84%; } }
+    .frame-label {
+      position: absolute;
+      bottom: -28px;
+      left: 50%;
+      transform: translateX(-50%);
+      white-space: nowrap;
+      font-size: 12px;
+      color: rgba(255,255,255,.75);
+      background: rgba(0,0,0,.55);
+      padding: 3px 10px;
+      border-radius: 20px;
+    }
+
+    /* OCR hint */
+    .ocr-hint-bar {
+      position: absolute;
+      bottom: 14px;
+      left: 14px; right: 14px;
+      background: rgba(0,0,0,.65);
+      padding: 9px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      color: rgba(255,255,255,.9);
+      text-align: center;
+      pointer-events: none;
+    }
+
+    /* Hidden canvas for captures + ZXing frames */
+    #cap-canvas { display: none; }
+
+    /* ── Status bar ── */
+    .status-bar {
+      margin: 10px 16px 0;
+      padding: 10px 14px;
+      border-radius: var(--r);
+      font-size: 13px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 42px;
+      flex-shrink: 0;
+      transition: background .3s, color .3s;
+    }
+    .status-bar.idle { background: var(--surface); color: var(--muted); }
+    .status-bar.busy { background: rgba(79,142,247,.15); color: var(--accent); }
+    .status-bar.ok   { background: rgba(56,201,110,.15); color: var(--green); }
+    .status-bar.err  { background: rgba(232,92,92,.15);  color: var(--red); }
+    .spin {
+      width: 15px; height: 15px;
+      border: 2px solid currentColor;
+      border-top-color: transparent;
+      border-radius: 50%;
+      animation: spin .7s linear infinite;
+      flex-shrink: 0;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ── Capture button ── */
+    .capture-row {
+      padding: 10px 16px 12px;
+      flex-shrink: 0;
+    }
+    .btn-capture {
+      width: 100%;
+      padding: 14px;
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: var(--r);
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: opacity .15s, transform .1s;
+    }
+    .btn-capture:active { transform: scale(.98); }
+    .btn-capture:disabled { opacity: .45; cursor: not-allowed; }
+
+    /* ── Book list ── */
+    .list-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin: 0 16px 12px;
+      flex-shrink: 0;
+    }
+    .list-header span { font-size: 14px; color: var(--muted); }
+    .btn-export {
+      background: transparent;
+      color: var(--accent);
+      border: 1.5px solid var(--accent);
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .book-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 0 16px 20px;
+      -webkit-overflow-scrolling: touch;
+    }
+    .book-card {
+      background: var(--surface);
+      border-radius: var(--r);
+      padding: 13px;
+      margin-bottom: 10px;
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+    }
+    .thumb {
+      width: 44px; height: 62px;
+      border-radius: 4px;
+      object-fit: cover;
+      flex-shrink: 0;
+      background: #252836;
+    }
+    .thumb-ph {
+      width: 44px; height: 62px;
+      border-radius: 4px;
+      background: #252836;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 22px;
+      flex-shrink: 0;
+    }
+    .book-info { flex: 1; min-width: 0; }
+    .b-title  { font-size: 14px; font-weight: 600; line-height: 1.3; margin-bottom: 3px; }
+    .b-author { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .b-isbn   { font-size: 11px; color: var(--muted); font-family: monospace; margin-bottom: 4px; }
+    .b-link   { font-size: 12px; color: var(--accent); text-decoration: none; }
+    .b-del {
+      background: none; border: none;
+      color: var(--muted); font-size: 20px;
+      line-height: 1; cursor: pointer;
+      padding: 2px 4px; flex-shrink: 0;
+    }
+    .b-del:active { color: var(--red); }
+    .empty {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      gap: 10px;
+      padding: 40px 20px;
+    }
+    .empty .ico { font-size: 50px; }
+    .empty p { font-size: 14px; text-align: center; line-height: 1.6; }
+
+    /* ── Toast ── */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(80px);
+      background: #2e3347;
+      color: var(--text);
+      padding: 10px 20px;
+      border-radius: 20px;
+      font-size: 13px;
+      font-weight: 500;
+      transition: transform .3s ease;
+      z-index: 999;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    .toast.show { transform: translateX(-50%) translateY(0); }
+  </style>
+</head>
+<body>
+
+<div class="header">
+  <h1>📚 <em>Library</em> Scanner</h1>
+  <div class="badge" id="badge">0</div>
+</div>
+
+<div class="tabs">
+  <div class="tab active" onclick="gotoTab('scan')">Scanner</div>
+  <div class="tab"        onclick="gotoTab('list')">Book List</div>
+</div>
+
+<!-- ── Scanner page ─────────────────────────── -->
+<div class="page active" id="page-scan">
+
+  <div class="mode-toggle">
+    <button class="mode-btn active" id="mb-barcode" onclick="setMode('barcode')">📷 Barcode</button>
+    <button class="mode-btn"        id="mb-ocr"     onclick="setMode('ocr')">🔤 Text / ISBN</button>
+  </div>
+
+  <div class="camera-wrap">
+    <video id="cam-video" autoplay playsinline muted></video>
+
+    <!-- Barcode aim overlay -->
+    <div class="barcode-overlay" id="bc-overlay">
+      <div class="barcode-frame">
+        <div class="scan-line"></div>
+        <div class="frame-label">Align barcode here</div>
+      </div>
+    </div>
+
+    <!-- OCR hint -->
+    <div class="ocr-hint-bar" id="ocr-hint" style="display:none;">
+      Point camera at the copyright / ISBN page, then tap Capture
+    </div>
+
+    <canvas id="cap-canvas"></canvas>
+  </div>
+
+  <div class="status-bar idle" id="status">
+    <span id="status-msg">Starting camera…</span>
+  </div>
+
+  <div class="capture-row" id="capture-row" style="display:none;">
+    <button class="btn-capture" id="btn-capture" onclick="captureOCR()">
+      📸 Capture &amp; Read ISBN
+    </button>
+  </div>
+
+</div>
+
+<!-- ── Book list page ───────────────────────── -->
+<div class="page" id="page-list">
+  <div class="list-header">
+    <span id="list-count">0 books</span>
+    <button class="btn-export" onclick="exportCSV()">⬇ Export CSV</button>
+  </div>
+  <div class="empty" id="empty-state">
+    <div class="ico">📖</div>
+    <p>No books yet.<br>Use the Scanner tab to get started.</p>
+  </div>
+  <div class="book-scroll" id="book-list" style="display:none;"></div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// ─────────────────────────────────────────────────────────────────────────────
+// State
+// ─────────────────────────────────────────────────────────────────────────────
+let books      = JSON.parse(localStorage.getItem('lib_books') || '[]');
+let mode       = 'barcode';
+let ocrStream  = null;   // MediaStream used only in OCR mode
+let zxingReader = null;  // ZXing drives its own stream in barcode mode
+let busy       = false;
+let lastISBN   = '';
+let lastScanMs = 0;
+
+const video  = document.getElementById('cam-video');
+const canvas = document.getElementById('cap-canvas');
+const ctx    = canvas.getContext('2d');
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Boot
+// ─────────────────────────────────────────────────────────────────────────────
+window.addEventListener('DOMContentLoaded', async () => {
+  refreshCount();
+  renderList();
+  if (typeof ZXing !== 'undefined') {
+    zxingReader = new ZXing.BrowserMultiFormatReader();
+  } else {
+    setStatus('err', '⚠️ Scanner library failed to load — please reload the page');
+    return;
+  }
+  await startBarcodeScanner();
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Tab routing
+// ─────────────────────────────────────────────────────────────────────────────
+function gotoTab(tab) {
+  document.querySelectorAll('.tab').forEach((el, i) =>
+    el.classList.toggle('active', (i === 0) === (tab === 'scan'))
+  );
+  document.getElementById('page-scan').classList.toggle('active', tab === 'scan');
+  document.getElementById('page-list').classList.toggle('active', tab === 'list');
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Mode switching
+// ─────────────────────────────────────────────────────────────────────────────
+async function setMode(m) {
+  if (m === mode) return;
+  mode = m;
+
+  document.getElementById('mb-barcode').classList.toggle('active', m === 'barcode');
+  document.getElementById('mb-ocr').classList.toggle('active', m === 'ocr');
+  document.getElementById('bc-overlay').style.display   = m === 'barcode' ? 'flex'  : 'none';
+  document.getElementById('ocr-hint').style.display     = m === 'ocr'     ? 'block' : 'none';
+  document.getElementById('capture-row').style.display  = m === 'ocr'     ? 'block' : 'none';
+
+  if (m === 'barcode') {
+    stopOCRStream();
+    await startBarcodeScanner();
+  } else {
+    stopBarcodeScanner();
+    await startOCRStream();
+    document.getElementById('btn-capture').disabled = false;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Barcode scanner — ZXing manages getUserMedia and its own decode loop
+// ─────────────────────────────────────────────────────────────────────────────
+async function startBarcodeScanner() {
+  if (!zxingReader) return;
+  setStatus('busy', '📡 Starting camera…');
+  try {
+    // decodeFromConstraints: ZXing calls getUserMedia, attaches stream to the
+    // video element, and drives its own continuous decode loop internally.
+    // The callback fires on every frame: result is set when a barcode is found,
+    // err is a NotFoundException (normal) when no barcode is in frame.
+    await zxingReader.decodeFromConstraints(
+      { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } },
+      video,
+      async (result, err) => {
+        if (!result) return; // no barcode this frame — completely normal
+        await onBarcodeScan(result.getText());
+      }
+    );
+    setStatus('idle', '📡 Scanning for barcodes…');
+  } catch (e) {
+    setStatus('err', '⚠️ Camera access denied — please allow camera in browser settings');
+    console.error(e);
+  }
+}
+
+function stopBarcodeScanner() {
+  // reset() stops ZXing's internal loop and releases its camera stream
+  zxingReader?.reset();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// OCR camera stream (plain getUserMedia — ZXing not involved)
+// ─────────────────────────────────────────────────────────────────────────────
+async function startOCRStream() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+    });
+    ocrStream = stream;
+    video.srcObject = stream;
+    await video.play().catch(() => {});
+    setStatus('idle', '📷 Point at ISBN page and tap Capture');
+  } catch (e) {
+    setStatus('err', '⚠️ Camera access denied — please allow camera in browser settings');
+    console.error(e);
+  }
+}
+
+function stopOCRStream() {
+  ocrStream?.getTracks().forEach(t => t.stop());
+  ocrStream = null;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Barcode result handler
+// ─────────────────────────────────────────────────────────────────────────────
+async function onBarcodeScan(raw) {
+  const now = Date.now();
+  if (busy) return;
+  if (raw === lastISBN && now - lastScanMs < 3000) return; // debounce same code
+  lastISBN   = raw;
+  lastScanMs = now;
+  const isbn = normaliseISBN(raw);
+  if (isbn) await lookupAndAdd(isbn, 'Barcode');
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// OCR capture
+// ─────────────────────────────────────────────────────────────────────────────
+async function captureOCR() {
+  if (busy) return;
+  if (!ocrStream || video.readyState < video.HAVE_CURRENT_DATA) {
+    setStatus('err', '⚠️ Camera not ready yet');
+    return;
+  }
+
+  busy = true;
+  document.getElementById('btn-capture').disabled = true;
+  setStatus('busy', '📸 Capturing…');
+
+  try {
+    canvas.width  = video.videoWidth  || 1280;
+    canvas.height = video.videoHeight || 720;
+    ctx.drawImage(video, 0, 0);
+
+    setStatus('busy', '🔍 Reading text (may take ~10 s)…');
+
+    const { data: { text } } = await Tesseract.recognize(canvas, 'eng', {
+      logger: m => {
+        if (m.status === 'recognizing text') {
+          setStatus('busy', `🔍 Reading text… ${Math.round(m.progress * 100)}%`);
+        }
+      }
+    });
+
+    console.log('[OCR]', text);
+
+    const isbn = extractISBN(text);
+    if (!isbn) {
+      setStatus('err', '❌ No ISBN found — try getting closer or in better light');
+      busy = false;
+      document.getElementById('btn-capture').disabled = false;
+      return;
+    }
+
+    setStatus('busy', `✅ Found ISBN ${isbn} — looking up…`);
+    await lookupAndAdd(isbn, 'OCR');
+
+  } catch (e) {
+    setStatus('err', '⚠️ ' + e.message);
+    console.error(e);
+    busy = false;
+    document.getElementById('btn-capture').disabled = false;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ISBN helpers
+// ─────────────────────────────────────────────────────────────────────────────
+function normaliseISBN(raw) {
+  const s = raw.replace(/[^0-9Xx]/g, '').toUpperCase();
+  if (s.length === 13 || s.length === 10) return s;
+  const m = raw.match(/97[89]\d{10}|\d{9}[\dX]/i);
+  return m ? m[0].toUpperCase() : null;
+}
+
+function extractISBN(text) {
+  // 1. After explicit "ISBN" keyword
+  const kw = /ISBN[^0-9]*([\d\-\s]{9,20}[0-9Xx])/gi;
+  let m;
+  while ((m = kw.exec(text)) !== null) {
+    const n = normaliseISBN(m[1]);
+    if (n) return n;
+  }
+  // 2. Formatted ISBN-13 (97x-x-xxx-xxxxx-x)
+  const i13 = text.match(/\b97[89][-\s]?\d[-\s]?\d{2,5}[-\s]?\d{1,7}[-\s]?\d{1,6}[-\s]?\d\b/g);
+  if (i13) for (const c of i13) { const n = normaliseISBN(c); if (n?.length === 13) return n; }
+  // 3. Bare 13-digit block starting 978/979
+  const d13 = text.match(/\b97[89]\d{10}\b/g);
+  if (d13?.[0]) return d13[0];
+  // 4. ISBN-10
+  const i10 = text.match(/\b\d{9}[\dXx]\b/g);
+  if (i10?.[0]) return i10[0].toUpperCase();
+  return null;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Book lookup — Google Books → Open Library fallback
+// ─────────────────────────────────────────────────────────────────────────────
+async function lookupAndAdd(isbn, source) {
+  busy = true;
+
+  if (books.some(b => b.isbn === isbn)) {
+    toast('📚 Already in your list!');
+    setStatus('idle', mode === 'barcode' ? '📡 Scanning…' : '📷 Ready to capture');
+    busy = false;
+    if (mode === 'ocr') document.getElementById('btn-capture').disabled = false;
+    return;
+  }
+
+  setStatus('busy', `🔎 Looking up ISBN ${isbn}…`);
+
+  let book = null;
+
+  try {
+    const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`);
+    const d = await r.json();
+    if (d.items?.length) {
+      const v = d.items[0].volumeInfo;
+      book = {
+        isbn,
+        title:     v.title || 'Unknown Title',
+        author:    (v.authors || ['Unknown Author']).join(', '),
+        link:      v.infoLink || `https://books.google.com/books?q=isbn:${isbn}`,
+        thumbnail: v.imageLinks?.thumbnail?.replace('http://', 'https://') || null,
+      };
+    }
+  } catch (e) { console.warn('Google Books:', e); }
+
+  if (!book) {
+    try {
+      const r = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`);
+      const d = await r.json();
+      const v = d[`ISBN:${isbn}`];
+      if (v) {
+        book = {
+          isbn,
+          title:     v.title || 'Unknown Title',
+          author:    (v.authors || []).map(a => a.name).join(', ') || 'Unknown Author',
+          link:      v.url || `https://openlibrary.org/isbn/${isbn}`,
+          thumbnail: v.cover?.medium || null,
+        };
+      }
+    } catch (e) { console.warn('Open Library:', e); }
+  }
+
+  if (!book) {
+    book = {
+      isbn,
+      title:     'Title not found',
+      author:    'Unknown',
+      link:      `https://books.google.com/books?q=isbn:${isbn}`,
+      thumbnail: null,
+    };
+  }
+
+  book.source        = source;
+  book.addedAt       = new Date().toISOString();
+  book.shelfLocation = '';
+
+  books.push(book);
+  save();
+  refreshCount();
+  renderList();
+
+  setStatus('ok', `✅ Added: "${book.title}"`);
+  setTimeout(() => setStatus('idle', mode === 'barcode' ? '📡 Scanning…' : '📷 Ready to capture'), 2500);
+
+  busy = false;
+  if (mode === 'ocr') document.getElementById('btn-capture').disabled = false;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Book list
+// ─────────────────────────────────────────────────────────────────────────────
+function renderList() {
+  const listEl  = document.getElementById('book-list');
+  const emptyEl = document.getElementById('empty-state');
+  document.getElementById('list-count').textContent =
+    `${books.length} book${books.length !== 1 ? 's' : ''}`;
+
+  if (!books.length) {
+    listEl.style.display  = 'none';
+    emptyEl.style.display = 'flex';
+    return;
+  }
+  listEl.style.display  = 'block';
+  emptyEl.style.display = 'none';
+
+  listEl.innerHTML = books.map((b, i) => `
+    <div class="book-card">
+      ${b.thumbnail
+        ? `<img class="thumb" src="${b.thumbnail}" alt="" onerror="this.outerHTML='<div class=thumb-ph>📖</div>'">`
+        : `<div class="thumb-ph">📖</div>`}
+      <div class="book-info">
+        <div class="b-title">${escHtml(b.title)}</div>
+        <div class="b-author">${escHtml(b.author)}</div>
+        <div class="b-isbn">ISBN: ${b.isbn}</div>
+        <a class="b-link" href="${b.link}" target="_blank">
+          View on ${b.link.includes('openlibrary') ? 'Open Library' : 'Google Books'} ↗
+        </a>
+      </div>
+      <button class="b-del" onclick="delBook(${i})">×</button>
+    </div>
+  `).join('');
+}
+
+function delBook(i) {
+  books.splice(i, 1);
+  save();
+  refreshCount();
+  renderList();
+}
+
+function refreshCount() {
+  document.getElementById('badge').textContent = books.length;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CSV export
+// ─────────────────────────────────────────────────────────────────────────────
+function exportCSV() {
+  if (!books.length) { toast('No books to export yet.'); return; }
+  const header = ['Title', 'Author', 'ISBN', 'Link', 'Shelf Location', 'Added'];
+  const rows   = books.map(b => [
+    `"${(b.title       || '').replace(/"/g, '""')}"`,
+    `"${(b.author      || '').replace(/"/g, '""')}"`,
+    b.isbn,
+    b.link,
+    `"${(b.shelfLocation || '').replace(/"/g, '""')}"`,
+    (b.addedAt || '').split('T')[0],
+  ]);
+  const csv  = [header, ...rows].map(r => r.join(',')).join('\n');
+  const blob = new Blob([csv], { type: 'text/csv' });
+  const url  = URL.createObjectURL(blob);
+  const a    = Object.assign(document.createElement('a'), { href: url, download: 'library_books.csv' });
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Utilities
+// ─────────────────────────────────────────────────────────────────────────────
+function save() { localStorage.setItem('lib_books', JSON.stringify(books)); }
+
+function setStatus(type, msg) {
+  const bar = document.getElementById('status');
+  bar.className = 'status-bar ' + type;
+  bar.innerHTML = (type === 'busy' ? '<div class="spin"></div>' : '') + `<span>${msg}</span>`;
+}
+
+let toastTimer;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2500);
+}
+
+function escHtml(s) {
+  return (s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+</script>
+</body>
+</html>
